@@ -43,3 +43,32 @@ def test_reconnecting_to_same_run_shares_the_queue(live_server):
 
     assert first_test.name == 'a'
     assert second_test.name == 'b'
+
+
+def test_failed_test_is_retried_on_a_different_runner(live_server, monkeypatch):
+    '''
+    Two real clients sharing a run: the first fails the only test, the second
+    picks up the retry over real HTTP and succeeds it. This is the one path
+    that exercises a real requests-based client against a real 'wait'/retry
+    response rather than a mocked one.
+    '''
+    monkeypatch.setattr(testing_server, 'retry_mode', 'fail')
+
+    first = testing_client.TestRun(live_server, 'cross_runner_run', ['a'], 'runner_1')
+    second = testing_client.TestRun(live_server, 'cross_runner_run', ['a'], 'runner_2')
+
+    first_test = next(iter(first.test_run()))
+    assert first_test.name == 'a'
+    first_test.fail(duration=1, reason='fails on runner_1')
+
+    second_test = next(iter(second.test_run()))
+    assert second_test.name == 'a'
+    second_test.success(duration=2)
+
+    result = testing_server.run_dict['cross_runner_run'].test_results['a']
+    assert result.success is True
+    assert result.intermittent is True
+
+    # Both clients should now be told the run is over rather than waiting forever.
+    assert next(iter(first.test_run()), None) is None
+    assert next(iter(second.test_run()), None) is None
