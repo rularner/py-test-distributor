@@ -135,3 +135,83 @@ class UnitTests(TestCase):
                 order.append(response.json()['test'])
 
         assert order == ['unknown', 'slow', 'fast']
+
+    def test_retry_mode_fail_finalizes_self_excluded_retry_as_failed(self):
+        "fail mode should give up rather than wait forever for another runner"
+        with patch.object(testing_server, 'retry_mode', 'fail'):
+            client.post("/runs", json={'name': 'run_fail', 'tests': ['a']})
+            client.get("/runs/run_fail/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_fail/tests/a",
+                json={'duration': 1, 'success': False, 'runner_id': 'r1'},
+            )
+
+            response = client.get("/runs/run_fail/tests", params={'runner_id': 'r1'})
+
+        assert response.json() == {'status': 'done', 'test': None}
+        result = testing_server.run_dict['run_fail'].test_results['a']
+        assert result.success is False
+        assert result.intermittent is False
+
+    def test_retry_mode_same_hands_retry_back_to_the_same_runner(self):
+        "same mode should retry on the same runner rather than finalize as failed"
+        with patch.object(testing_server, 'retry_mode', 'same'):
+            client.post("/runs", json={'name': 'run_same', 'tests': ['a']})
+            client.get("/runs/run_same/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_same/tests/a",
+                json={'duration': 1, 'success': False, 'runner_id': 'r1'},
+            )
+
+            response = client.get("/runs/run_same/tests", params={'runner_id': 'r1'})
+            assert response.json() == {'status': 'run', 'test': 'a'}
+
+            client.post(
+                "/runs/run_same/tests/a",
+                json={'duration': 2, 'success': True, 'runner_id': 'r1'},
+            )
+
+        result = testing_server.run_dict['run_same'].test_results['a']
+        assert result.success is True
+        assert result.intermittent is True
+
+    def test_different_runner_can_claim_a_retried_test(self):
+        "A retry should be offered to a different runner before any fail/same fallback"
+        with patch.object(testing_server, 'retry_mode', 'fail'):
+            client.post("/runs", json={'name': 'run_retry', 'tests': ['a']})
+            client.get("/runs/run_retry/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_retry/tests/a",
+                json={'duration': 1, 'success': False, 'runner_id': 'r1'},
+            )
+
+            response = client.get("/runs/run_retry/tests", params={'runner_id': 'r2'})
+            assert response.json() == {'status': 'run', 'test': 'a'}
+
+            client.post(
+                "/runs/run_retry/tests/a",
+                json={'duration': 2, 'success': True, 'runner_id': 'r2'},
+            )
+
+        result = testing_server.run_dict['run_retry'].test_results['a']
+        assert result.success is True
+        assert result.intermittent is True
+
+    def test_intermittent_history_records_first_failure_as_intermittent(self):
+        "history should record the redeemed first attempt as intermittent, not failure"
+        store = FakeHistoryStore()
+        with patch.object(testing_server, 'history_store', store), \
+                patch.object(testing_server, 'retry_mode', 'same'):
+            client.post("/runs", json={'name': 'run_hist_retry', 'tests': ['a']})
+            client.get("/runs/run_hist_retry/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_hist_retry/tests/a",
+                json={'duration': 1, 'success': False, 'runner_id': 'r1'},
+            )
+            client.get("/runs/run_hist_retry/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_hist_retry/tests/a",
+                json={'duration': 2, 'success': True, 'runner_id': 'r1'},
+            )
+
+        assert store.recorded == [('a', 1, 'intermittent'), ('a', 2, 'success')]

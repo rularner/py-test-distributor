@@ -1,6 +1,7 @@
 '''
 This class creates a Python server that accepts tests being posted
 '''
+import os
 from typing import Literal
 
 from fastapi import FastAPI
@@ -13,6 +14,7 @@ from .history_store import build_history_store_from_env
 app = FastAPI()
 
 history_store = build_history_store_from_env()
+retry_mode = os.environ.get('DISTRIBUTOR_RETRY_MODE', 'off')
 
 
 class TestRunExternal(BaseModel):
@@ -141,6 +143,16 @@ async def next_test(run_id: str, runner_id: str) -> NextTestResponse:
         queued = run.test_queue.pop(eligible_index)
         return NextTestResponse(status='run', test=queued.name)
 
+    if run.test_queue:
+        if retry_mode == 'same':
+            queued = run.test_queue.pop(0)
+            return NextTestResponse(status='run', test=queued.name)
+        for queued in run.test_queue:
+            _finalize(run, queued.name, intermittent=False)
+        run.test_queue.clear()
+        if _run_complete(run):
+            return NextTestResponse(status='done')
+
     return NextTestResponse(status='wait')
 
 
@@ -156,7 +168,11 @@ async def test_response(run_id: str, test_id: str, submission: TestResultSubmiss
         _finalize(run, test_id, intermittent=len(attempts) > 1)
         return
 
-    _finalize(run, test_id, intermittent=False)
+    if retry_mode == 'off' or len(attempts) >= 2:
+        _finalize(run, test_id, intermittent=False)
+        return
+
+    run.test_queue.append(QueuedTest(name=test_id, excluded_runner_id=submission.runner_id))
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
