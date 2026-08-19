@@ -76,14 +76,16 @@ until you set the relevant environment variable(s).
   no history yet is treated as the longest, since its runtime is unknown),
   so multiple runners tend to finish around the same time. The storage
   backend is pluggable — see `server/history_store.py`.
-- `DISTRIBUTOR_RETRY_MODE=same` or `DISTRIBUTOR_RETRY_MODE=fail` — retries a
-  failed test once. The server offers the retry to a different runner
-  first if one is available; `same` falls back to giving it to the same
-  runner rather than waiting forever, while `fail` finalizes it as failed
-  instead of waiting. A test that fails once and then passes on retry is
-  recorded as passed, with `intermittent=True` on its result (and in
-  history, if `DISTRIBUTOR_DB_PATH` is set). Note: pytest's own terminal
-  summary still shows the original failed attempt too, since pytest itself
-  isn't aware of the retry — the distributor's own `test_results` (or the
-  history store) is the authoritative pass/fail record when retries are
-  enabled.
+- `DISTRIBUTOR_RETRY_MODE=same|fail|off` (default `off`) — controls flaky-test
+  retry behavior. `off` disables retry entirely (original single-attempt
+  behavior). `same` retries a failed test once, falling back to the same
+  runner if no other runner is available rather than waiting forever. `fail`
+  also retries once, but finalizes a test as failed if no other runner is
+  available instead of waiting. When retry is enabled (`same` or `fail`), the
+  server offers the retry to a different runner first if one is available.
+  A test that fails once and then passes on retry is recorded as passed, with
+  `intermittent=True` on its result (and in history, if `DISTRIBUTOR_DB_PATH`
+  is set). Note: pytest's own terminal summary still shows the original failed
+  attempt too, since pytest itself isn't aware of the retry — the distributor's
+  own `test_results` (or the history store) is the authoritative pass/fail
+  record when retries are enabled.
