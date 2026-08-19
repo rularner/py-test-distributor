@@ -197,6 +197,31 @@ class UnitTests(TestCase):
         assert result.success is True
         assert result.intermittent is True
 
+    def test_retry_that_fails_again_is_finalized_as_failed_not_requeued_again(self):
+        "a second failure on the retry attempt should finalize, not requeue a third time"
+        with patch.object(testing_server, 'retry_mode', 'same'):
+            client.post("/runs", json={'name': 'run_double_fail', 'tests': ['a']})
+            client.get("/runs/run_double_fail/tests", params={'runner_id': 'r1'})
+            client.post(
+                "/runs/run_double_fail/tests/a",
+                json={'duration': 1, 'success': False, 'runner_id': 'r1'},
+            )
+
+            response = client.get("/runs/run_double_fail/tests", params={'runner_id': 'r1'})
+            assert response.json() == {'status': 'run', 'test': 'a'}
+
+            client.post(
+                "/runs/run_double_fail/tests/a",
+                json={'duration': 2, 'success': False, 'runner_id': 'r1'},
+            )
+
+            response = client.get("/runs/run_double_fail/tests", params={'runner_id': 'r1'})
+
+        assert response.json() == {'status': 'done', 'test': None}
+        result = testing_server.run_dict['run_double_fail'].test_results['a']
+        assert result.success is False
+        assert result.intermittent is False
+
     def test_intermittent_history_records_first_failure_as_intermittent(self):
         "history should record the redeemed first attempt as intermittent, not failure"
         store = FakeHistoryStore()
