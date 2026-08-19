@@ -118,3 +118,20 @@ class UnitTests(TestCase):
             )
 
         assert store.recorded == [('a', 42, 'success')]
+
+    def test_create_run_orders_queue_by_longest_known_duration_first(self):
+        "When a history store is configured, longer tests should be served first"
+        fake_store = FakeHistoryStore({'slow': 100.0, 'fast': 1.0})
+        with patch.object(testing_server, 'history_store', fake_store):
+            client.post(
+                "/runs",
+                json={'name': 'run_priority', 'tests': ['fast', 'slow', 'unknown']},
+            )
+
+            order = []
+            for _ in range(3):
+                response = client.get(
+                    "/runs/run_priority/tests", params={'runner_id': 'r1'})
+                order.append(response.json()['test'])
+
+        assert order == ['unknown', 'slow', 'fast']

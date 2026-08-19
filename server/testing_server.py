@@ -75,6 +75,16 @@ running_dict = {}
 previous_test_runs = {}
 
 
+def _ordered_queue(tests: list[str]) -> list[QueuedTest]:
+    ' Order tests longest-average-duration first; unknown duration counts as longest. '
+    if history_store is None:
+        ordering = tests
+    else:
+        durations = history_store.average_durations(tests)
+        ordering = sorted(tests, key=lambda name: durations.get(name, float('inf')), reverse=True)
+    return [QueuedTest(name=name) for name in ordering]
+
+
 def _run_complete(run: TestRunInternal) -> bool:
     ' A run is complete once every initial test has a finalized result. '
     return set(run.test_results) == set(run.initial_tests)
@@ -110,7 +120,7 @@ async def create_run(test_run: TestRunExternal):
         run_dict[test_run.name] = TestRunInternal(
             name=test_run.name,
             initial_tests=test_run.tests,
-            test_queue=[QueuedTest(name=name) for name in test_run.tests],
+            test_queue=_ordered_queue(test_run.tests),
             test_results={}
         )
 
