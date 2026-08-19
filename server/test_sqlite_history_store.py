@@ -41,6 +41,25 @@ class SqliteHistoryStoreTests(TestCase):
 
         assert store.average_durations(['test_a', 'test_never_run']) == {'test_a': 10.0}
 
+    def test_average_durations_handles_more_names_than_sqlite_variable_limit(self):
+        ' Asking about 1500 names must not trip SQLITE_MAX_VARIABLE_NUMBER (999 on many builds) '
+        store = SqliteHistoryStore(self.db_path)
+        store.record_result('test_a', duration=10, outcome='success')
+        store.record_result('test_z', duration=30, outcome='success')
+
+        names = [f'test_generated_{index}' for index in range(1500)]
+        names.extend(['test_a', 'test_z'])
+
+        assert store.average_durations(names) == {'test_a': 10.0, 'test_z': 30.0}
+
+    def test_average_durations_excludes_recorded_names_that_were_not_requested(self):
+        ' Filtering happens in Python now, so unrequested names must still be dropped '
+        store = SqliteHistoryStore(self.db_path)
+        store.record_result('test_a', duration=10, outcome='success')
+        store.record_result('test_b', duration=20, outcome='success')
+
+        assert store.average_durations(['test_a']) == {'test_a': 10.0}
+
     def test_record_result_prunes_rows_past_retention_window(self):
         ' Rows older than retention_days should be gone after the next write '
         clock = {'now': datetime(2026, 1, 1, tzinfo=timezone.utc)}

@@ -61,15 +61,21 @@ class SqliteHistoryStore(HistoryStore):
             )
 
     def average_durations(self, test_names: list[str]) -> dict[str, float]:
-        ' Average duration of past successful attempts for the given test names. '
+        '''
+        Average duration of past successful attempts for the given test names.
+
+        Averages every recorded name and filters in Python rather than binding
+        one SQL parameter per name: SQLITE_MAX_VARIABLE_NUMBER is 999 on many
+        builds, and distributing a 1000+ test suite is the normal case here.
+        The table is retention-bounded, so the full scan stays cheap.
+        '''
         if not test_names:
             return {}
-        placeholders = ','.join('?' * len(test_names))
+        wanted = set(test_names)
         with self.__connection() as connection:
             rows = connection.execute(
                 'SELECT test_name, AVG(duration) FROM test_results '
-                f"WHERE outcome = 'success' AND test_name IN ({placeholders}) "
-                'GROUP BY test_name',
-                test_names,
+                "WHERE outcome = 'success' "
+                'GROUP BY test_name'
             ).fetchall()
-        return dict(rows)
+        return {name: average for name, average in rows if name in wanted}
