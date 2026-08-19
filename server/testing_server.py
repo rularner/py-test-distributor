@@ -1,6 +1,7 @@
 '''
 This class creates a Python server that accepts tests being posted
 '''
+import logging
 import os
 from typing import Literal
 
@@ -13,8 +14,22 @@ from .history_store import build_history_store_from_env
 
 app = FastAPI()
 
+logger = logging.getLogger(__name__)
+
+VALID_RETRY_MODES = ('off', 'fail', 'same')
+
+
+def _validate_retry_mode(value: str) -> str:
+    ' Return value if it names a supported retry mode, otherwise raise ValueError. '
+    if value not in VALID_RETRY_MODES:
+        raise ValueError(
+            "DISTRIBUTOR_RETRY_MODE must be one of "
+            f"{', '.join(repr(mode) for mode in VALID_RETRY_MODES)} (got {value!r})")
+    return value
+
+
 history_store = build_history_store_from_env()
-retry_mode = os.environ.get('DISTRIBUTOR_RETRY_MODE', 'off')
+retry_mode = _validate_retry_mode(os.environ.get('DISTRIBUTOR_RETRY_MODE', 'off'))
 
 
 class TestRunExternal(BaseModel):
@@ -78,12 +93,22 @@ previous_test_runs = {}
 
 
 def _ordered_queue(tests: list[str]) -> list[QueuedTest]:
-    ' Order tests longest-average-duration first; unknown duration counts as longest. '
-    if history_store is None:
-        ordering = tests
-    else:
-        durations = history_store.average_durations(tests)
-        ordering = sorted(tests, key=lambda name: durations.get(name, float('inf')), reverse=True)
+    '''
+    Order tests longest-average-duration first; unknown duration counts as longest.
+
+    History is a best-effort optimization, so a degraded store falls back to
+    plain insertion order rather than failing the run.
+    '''
+    ordering = tests
+    if history_store is not None:
+        try:
+            durations = history_store.average_durations(tests)
+            ordering = sorted(
+                tests, key=lambda name: durations.get(name, float('inf')), reverse=True)
+        except Exception:  # pylint: disable=broad-except
+            logger.warning(
+                'History store lookup failed; falling back to insertion order', exc_info=True)
+            ordering = tests
     return [QueuedTest(name=name) for name in ordering]
 
 
@@ -100,11 +125,16 @@ def _finalize(run: TestRunInternal, test_name: str, intermittent: bool) -> None:
         duration=last.duration, success=last.success, intermittent=intermittent)
     if history_store is None:
         return
-    for attempt in attempts[:-1]:
+    try:
+        for attempt in attempts[:-1]:
+            history_store.record_result(
+                test_name, attempt.duration, 'intermittent' if last.success else 'failure')
         history_store.record_result(
-            test_name, attempt.duration, 'intermittent' if last.success else 'failure')
-    history_store.record_result(
-        test_name, last.duration, 'success' if last.success else 'failure')
+            test_name, last.duration, 'success' if last.success else 'failure')
+    except Exception:  # pylint: disable=broad-except
+        logger.warning(
+            'History store write failed for %s; result recorded without history',
+            test_name, exc_info=True)
 
 
 @app.post("/runs")

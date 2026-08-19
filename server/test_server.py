@@ -2,6 +2,10 @@
 Server that keeps track of which tests to run next.
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -9,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from . import testing_server
 from .history_store import HistoryStore
+from .testing_server import _validate_retry_mode
 
 client = TestClient(testing_server.app)
 
@@ -26,6 +31,91 @@ class FakeHistoryStore(HistoryStore):
 
     def average_durations(self, test_names):
         return {name: value for name, value in self.averages.items() if name in test_names}
+
+
+class FailingHistoryStore(HistoryStore):
+    ' A degraded HistoryStore: every call raises, as a locked or full DB would. '
+
+    def record_result(self, test_name, duration, outcome):
+        raise RuntimeError('history store unavailable')
+
+    def average_durations(self, test_names):
+        raise RuntimeError('history store unavailable')
+
+
+class RetryModeValidationTests(TestCase):
+    ' DISTRIBUTOR_RETRY_MODE is validated at module load time. '
+
+    def test_valid_modes_are_returned_unchanged(self):
+        ' The three supported modes pass validation '
+        for mode in ('off', 'fail', 'same'):
+            assert _validate_retry_mode(mode) == mode
+
+    def test_unrecognized_mode_raises_value_error(self):
+        ' Plausible-but-wrong "disable" values must fail fast, not silently enable retries '
+        for value in ('false', '0', 'no', 'disabled', 'OFF', '', 'retry'):
+            with self.assertRaises(ValueError):
+                _validate_retry_mode(value)
+
+    def test_importing_the_module_with_a_bad_mode_fails_fast(self):
+        '''
+        The validation must actually be wired into module load, not merely
+        defined. Checked in a subprocess so this session's already-imported
+        module (whose retry_mode other tests monkeypatch) is left alone.
+        '''
+        env = dict(os.environ, DISTRIBUTOR_RETRY_MODE='disabled')
+        completed = subprocess.run(
+            [sys.executable, '-c', 'import server.testing_server'],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+        assert completed.returncode != 0
+        assert 'DISTRIBUTOR_RETRY_MODE' in completed.stderr
+        assert 'ValueError' in completed.stderr
+
+
+class DegradedHistoryStoreTests(TestCase):
+    ' A history store that raises must never break a run. '
+
+    def test_create_run_succeeds_when_history_lookup_raises(self):
+        "average_durations blowing up should fall back to plain insertion order"
+        with patch.object(testing_server, 'history_store', FailingHistoryStore()), \
+                self.assertLogs(testing_server.logger, level='WARNING') as logs:
+            response = client.post(
+                "/runs", json={'name': 'run_bad_history', 'tests': ['a', 'b']})
+            assert response.status_code == 200
+
+            order = []
+            for _ in range(2):
+                order.append(
+                    client.get(
+                        "/runs/run_bad_history/tests",
+                        params={'runner_id': 'r1'}).json()['test'])
+
+        assert order == ['a', 'b']
+        assert any('falling back' in message for message in logs.output)
+
+    def test_test_response_succeeds_when_history_write_raises(self):
+        "record_result blowing up should still finalize the run's result"
+        with patch.object(testing_server, 'history_store', FailingHistoryStore()), \
+                self.assertLogs(testing_server.logger, level='WARNING') as logs:
+            client.post("/runs", json={'name': 'run_bad_write', 'tests': ['a']})
+            client.get("/runs/run_bad_write/tests", params={'runner_id': 'r1'})
+
+            response = client.post(
+                "/runs/run_bad_write/tests/a",
+                json={'duration': 7, 'success': True, 'runner_id': 'r1'},
+            )
+            assert response.status_code == 200
+
+            done = client.get("/runs/run_bad_write/tests", params={'runner_id': 'r1'})
+            assert done.json() == {'status': 'done', 'test': None}
+
+        result = testing_server.run_dict['run_bad_write'].test_results['a']
+        assert result.success is True
+        assert result.duration == 7
+        assert any('History store write failed' in message for message in logs.output)
 
 
 class UnitTests(TestCase):
