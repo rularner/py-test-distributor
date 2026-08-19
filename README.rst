@@ -23,3 +23,8 @@ runner. Steps to run:
 - ``--distributor_run_id`` is required to activate the plugin;
   ``--distributor_url`` alone has no effect, and a runner invoked without a
   run id just runs its tests locally without contacting the server.
+
+Optional history tracking, priority scheduling, and flaky-test retry are
+available via ``DISTRIBUTOR_DB_PATH``, ``DISTRIBUTOR_DB_RETENTION_DAYS``,
+and ``DISTRIBUTOR_RETRY_MODE`` server environment variables — see
+``README.md`` for details. All are off by default.

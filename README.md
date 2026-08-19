@@ -64,11 +64,26 @@ id just runs its normal test list locally and never talks to the server.
 pytest client server tests
 ```
 
-## Future features
+## Optional: test history, priority scheduling, and flaky-test retry
 
-- Track test durations in a backend database and use them to prioritize
-  handing out the longest-running tests first, so runners tend to finish at
-  the same time instead of one runner being stuck with the slow tests at the
-  end.
-- Re-run a failed test a second time on a different runner; if it passes,
-  log the original run as intermittent and treat the test as passed.
+These are off by default; the server behaves exactly as described above
+until you set the relevant environment variable(s).
+
+- `DISTRIBUTOR_DB_PATH=/path/to/history.sqlite` — records each test's
+  duration and outcome to a local SQLite file (retained for
+  `DISTRIBUTOR_DB_RETENTION_DAYS`, default `30`). Once set, new runs are
+  queued with the longest-average-duration tests served first (a test with
+  no history yet is treated as the longest, since its runtime is unknown),
+  so multiple runners tend to finish around the same time. The storage
+  backend is pluggable — see `server/history_store.py`.
+- `DISTRIBUTOR_RETRY_MODE=same` or `DISTRIBUTOR_RETRY_MODE=fail` — retries a
+  failed test once. The server offers the retry to a different runner
+  first if one is available; `same` falls back to giving it to the same
+  runner rather than waiting forever, while `fail` finalizes it as failed
+  instead of waiting. A test that fails once and then passes on retry is
+  recorded as passed, with `intermittent=True` on its result (and in
+  history, if `DISTRIBUTOR_DB_PATH` is set). Note: pytest's own terminal
+  summary still shows the original failed attempt too, since pytest itself
+  isn't aware of the retry — the distributor's own `test_results` (or the
+  history store) is the authoritative pass/fail record when retries are
+  enabled.
