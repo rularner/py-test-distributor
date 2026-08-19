@@ -11,7 +11,7 @@ from server import testing_server
 
 def test_client_runs_all_tests_and_reports_results(live_server):
     ' A client should receive every queued test exactly once and be able to report results '
-    test_run = testing_client.TestRun(live_server, 'integration_run', ['a', 'b', 'c'])
+    test_run = testing_client.TestRun(live_server, 'integration_run', ['a', 'b', 'c'], 'runner_1')
 
     seen = []
     for test in test_run.test_run():
@@ -32,8 +32,14 @@ def test_client_runs_all_tests_and_reports_results(live_server):
 
 def test_reconnecting_to_same_run_shares_the_queue(live_server):
     ' A second client joining the same run should not re-create it or duplicate tests '
-    first = testing_client.TestRun(live_server, 'shared_run', ['a', 'b'])
-    second = testing_client.TestRun(live_server, 'shared_run', ['a', 'b'])
+    first = testing_client.TestRun(live_server, 'shared_run', ['a', 'b'], 'runner_1')
+    second = testing_client.TestRun(live_server, 'shared_run', ['a', 'b'], 'runner_2')
 
-    seen = [test.name for test in first.test_run()] + [test.name for test in second.test_run()]
-    assert {'a', 'b'} == set(seen)
+    first_test = next(iter(first.test_run()))
+    first_test.success(duration=1)
+
+    second_test = next(iter(second.test_run()))
+    second_test.success(duration=1)
+
+    assert first_test.name == 'a'
+    assert second_test.name == 'b'

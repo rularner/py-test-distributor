@@ -1,4 +1,6 @@
 ' PyTest plugin '
+from random import randint
+
 from pytest import Session, mark, CallInfo, Parser, Config
 from . import testing_client
 
@@ -28,27 +30,27 @@ def pytest_configure(config: Config):
     ' Configure the plugin.'
     if (config.option.distributor_url and config.option.distributor_run_id
             and config.pluginmanager.hasplugin('testdistributor')):
-        # Get the standard terminal reporter plugin...
+        runner_id = str(randint(0, 2**31 - 1))
         test_distributor = TestDistributor(
-            config.option.distributor_url, config.option.distributor_run_id)
-
-        # ...and replace it with our own instafailing reporter.
+            config.option.distributor_url, config.option.distributor_run_id, runner_id)
         config.pluginmanager.register(test_distributor, 'test_distributor')
 
 
 class TestDistributor():
     ' Class to manage tests in pytest. '
-    def __init__(self, base_url: str, run_id: str):
+    def __init__(self, base_url: str, run_id: str, runner_id: str):
         ' Initialize. '
         self.__current_test = None
         self.__base_url = base_url
         self.__run_id = run_id
+        self.__runner_id = runner_id
 
     def pytest_runtestloop(self, session: Session) -> bool:
         ' Run tests in whatever order the distributor hands them out '
         test_run = testing_client.TestRun(self.__base_url,
                                           self.__run_id,
-                                          [item.name for item in session.items])
+                                          [item.name for item in session.items],
+                                          self.__runner_id)
         name_to_items = {item.name: item for item in session.items}
 
         for remote_test in test_run.test_run():
