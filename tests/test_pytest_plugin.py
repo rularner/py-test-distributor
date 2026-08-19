@@ -51,3 +51,36 @@ def test_distributor_plugin_skips_server_without_run_id(pytester, live_server):
 
     result.assert_outcomes(passed=1, failed=1)
     assert not testing_server.run_dict
+
+
+FLAKY_TEST = '''
+import os
+
+MARKER = {marker!r}
+
+
+def test_flaky():
+    if not os.path.exists(MARKER):
+        open(MARKER, 'w').close()
+        assert False, 'fails on first attempt only'
+    assert True
+'''
+
+
+def test_flaky_test_is_retried_and_passes_with_retry_mode_same(
+        pytester, live_server, tmp_path, monkeypatch):
+    ' A test that fails once and passes on retry should finalize as passed and intermittent '
+    monkeypatch.setattr(testing_server, 'retry_mode', 'same')
+    marker = tmp_path / 'attempted'
+    pytester.makepyfile(FLAKY_TEST.format(marker=str(marker)))
+
+    result = pytester.runpytest_subprocess(
+        '--distributor_url', live_server,
+        '--distributor_run_id', 'flaky_run',
+    )
+
+    result.assert_outcomes(passed=1, failed=1)
+
+    run = testing_server.run_dict['flaky_run']
+    assert run.test_results['test_flaky'].success is True
+    assert run.test_results['test_flaky'].intermittent is True
