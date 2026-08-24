@@ -6,8 +6,11 @@ Classes:
     Test
     TestRun
 '''
+import time
 from typing import List
 import requests
+
+_POLL_INTERVAL_SECONDS = 0.1
 
 
 class Test:
@@ -21,7 +24,11 @@ class Test:
         ' Indicate a test succeeded'
         response = requests.post(
             self.test_run.url + "/tests/" + self.name,
-            json={'success': True, 'duration': duration},
+            json={
+                'success': True,
+                'duration': duration,
+                'runner_id': self.test_run.runner_id,
+            },
             timeout=5,
         )
         response.raise_for_status()
@@ -34,6 +41,7 @@ class Test:
                 'success': False,
                 'duration': duration,
                 'reason': reason,
+                'runner_id': self.test_run.runner_id,
             },
             timeout=5,
         )
@@ -45,10 +53,12 @@ class TestRun:
     def __init__(self,
                  base_url: str,
                  run_id: str,
-                 tests: List[str]):
+                 tests: List[str],
+                 runner_id: str):
         ' Initialize a new test run '
         self.base_url = base_url.rstrip('/')
         self.id = run_id
+        self.runner_id = runner_id
         response = requests.post(
             self.base_url + "/runs",
             json={'name': run_id,
@@ -73,14 +83,18 @@ class TestRun:
                 return self
 
             def __next__(self) -> Test:
-                ' Get the next test to run '
-                response = requests.get(
-                    test_run_base.url + "/tests",
-                    timeout=5,
-                )
-                response.raise_for_status()
-                if not response.json():
-                    raise StopIteration
-
-                return Test(response.json(), test_run_base)
+                ' Get the next test to run, waiting out any "wait" responses '
+                while True:
+                    response = requests.get(
+                        test_run_base.url + "/tests",
+                        params={'runner_id': test_run_base.runner_id},
+                        timeout=5,
+                    )
+                    response.raise_for_status()
+                    body = response.json()
+                    if body['status'] == 'done':
+                        raise StopIteration
+                    if body['status'] == 'run':
+                        return Test(body['test'], test_run_base)
+                    time.sleep(_POLL_INTERVAL_SECONDS)
         return TestList()
