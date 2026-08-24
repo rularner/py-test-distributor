@@ -106,3 +106,4 @@ ENV/
 
 # Test run output
 TestResults/
+.claude
